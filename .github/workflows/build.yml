@@ -269,6 +269,8 @@ jobs:
                       setTextColor(YELLOW); typeface = Typeface.DEFAULT_BOLD
                       setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f); gravity = Gravity.CENTER
                       text = "1.0×"
+                      isLongClickable = true
+                      setOnLongClickListener { showZoomSlider(); true }
                   }
                   zoomRow = LinearLayout(this).apply {
                       orientation = LinearLayout.HORIZONTAL
@@ -454,7 +456,8 @@ jobs:
               private fun clampFps(t: Int) = availFps.lastOrNull { it <= t } ?: availFps.first()
 
               private fun pickRange(f: Int): Range<Int>? =
-                  ranges.filter { it.upper == f }.maxByOrNull { it.lower }
+                  ranges.filter { it.lower <= f && it.upper >= f }
+                      .minByOrNull { abs(it.upper - f) + abs(it.lower - f) }
 
               private fun bind() {
                   val p = provider ?: return
@@ -467,8 +470,11 @@ jobs:
                   ranges = info?.let {
                       Camera2CameraInfo.from(it).getCameraCharacteristic(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)?.toList()
                   } ?: emptyList()
+                  // Offer only frame rates exposed by the active camera. Some devices expose
+                  // 60 fps only for particular video sizes; CameraX may still fall back.
                   availFps = listOf(24, 25, 30, 48, 50, 60, 90, 120, 144, 240)
-                      .filter { f -> ranges.any { it.upper == f } }.ifEmpty { listOf(30) }
+                      .filter { f -> ranges.any { it.upper == f || (it.lower <= f && it.upper >= f) } }
+                      .ifEmpty { listOf(30) }
                   val fps = clampFps(if (mode == 4) 120 else userFps)
                   if (mode != 4) userFps = fps
                   fpsBtn.text = "$fps FPS"
@@ -531,6 +537,49 @@ jobs:
                       zoomTarget = 1f.coerceIn(minZ, maxZ); zoomCur = zoomTarget
                       c.cameraControl.setZoomRatio(zoomCur)
                       c.cameraControl.enableTorch(flashOn)
+                  }
+              }
+
+              private fun showZoomSlider() {
+                  val panel = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      gravity = Gravity.CENTER_HORIZONTAL
+                      setPadding(dp(18), dp(12), dp(18), dp(12))
+                      background = bg(Color.rgb(28, 28, 30), 18)
+                  }
+                  val value = TextView(this).apply {
+                      text = String.format(Locale.US, "%.1f×", zoomTarget)
+                      setTextColor(YELLOW)
+                      textSize = 18f
+                      typeface = Typeface.DEFAULT_BOLD
+                      gravity = Gravity.CENTER
+                  }
+                  val slider = SeekBar(this).apply { max = 1000 }
+                  fun toProgress(z: Float): Int {
+                      val lo = kotlin.math.ln(minZ.coerceAtLeast(0.1f))
+                      val hi = kotlin.math.ln(maxZ.coerceAtLeast(minZ + 0.01f))
+                      return (((kotlin.math.ln(z.coerceIn(minZ, maxZ)) - lo) / (hi - lo)) * 1000f).toInt().coerceIn(0, 1000)
+                  }
+                  fun fromProgress(p: Int): Float {
+                      val lo = kotlin.math.ln(minZ.coerceAtLeast(0.1f))
+                      val hi = kotlin.math.ln(maxZ.coerceAtLeast(minZ + 0.01f))
+                      return kotlin.math.exp(lo + (hi - lo) * p / 1000f)
+                  }
+                  slider.progress = toProgress(zoomTarget)
+                  slider.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                      override fun onProgressChanged(s: SeekBar?, progress: Int, fromUser: Boolean) {
+                          if (fromUser) zoomTarget = fromProgress(progress)
+                          value.text = String.format(Locale.US, "%.1f×", if (fromUser) zoomTarget else zoomTarget)
+                      }
+                      override fun onStartTrackingTouch(s: SeekBar?) {}
+                      override fun onStopTrackingTouch(s: SeekBar?) {}
+                  })
+                  panel.addView(value, LinearLayout.LayoutParams(dp(260), -2))
+                  panel.addView(slider, LinearLayout.LayoutParams(dp(260), -2).apply { topMargin = dp(4) })
+                  PopupWindow(panel, dp(300), -2, true).apply {
+                      isOutsideTouchable = true
+                      elevation = dp(12).toFloat()
+                      showAtLocation(preview, Gravity.TOP or Gravity.CENTER_HORIZONTAL, 0, dp(72))
                   }
               }
 
