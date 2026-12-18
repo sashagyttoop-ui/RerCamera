@@ -185,6 +185,7 @@ jobs:
 
               private lateinit var preview: PreviewView
               private lateinit var fpsBtn: TextView
+              private lateinit var qualityBtn: TextView
               private lateinit var flashBtn: TextView
               private lateinit var zoomLabel: TextView
               private lateinit var zoomRow: LinearLayout
@@ -203,6 +204,8 @@ jobs:
               private var lens = CameraSelector.LENS_FACING_BACK
               private var mode = 0
               private var userFps = 60
+              private var selectedQuality = Quality.FHD
+              private val qualityOrder = listOf(Quality.UHD, Quality.FHD, Quality.HD, Quality.SD)
               private var flashOn = false
               private var ranges: List<Range<Int>> = emptyList()
               private var availFps = listOf(30)
@@ -241,12 +244,14 @@ jobs:
 
                   // top bar
                   fpsBtn = chip("60 FPS")
+                  qualityBtn = chip("FHD")
                   flashBtn = chip("⚡")
                   val flip = chip("⟳", 18f)
                   val top = LinearLayout(this).apply {
                       orientation = LinearLayout.HORIZONTAL
                       gravity = Gravity.CENTER_VERTICAL
                       addView(fpsBtn)
+                      addView(qualityBtn)
                       addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
                       addView(flashBtn)
                       addView(View(context), LinearLayout.LayoutParams(dp(10), 1))
@@ -328,7 +333,28 @@ jobs:
                           return true
                       }
                   })
-                  preview.setOnTouchListener { _, e -> scale.onTouchEvent(e); tap.onTouchEvent(e); true }
+                  var dragStartY = 0f
+                  var dragStartZoom = 1f
+                  var draggingZoom = false
+                  preview.setOnTouchListener { _, e ->
+                      scale.onTouchEvent(e)
+                      when (e.actionMasked) {
+                          MotionEvent.ACTION_DOWN -> {
+                              dragStartY = e.y; dragStartZoom = zoomTarget; draggingZoom = false
+                          }
+                          MotionEvent.ACTION_MOVE -> if (e.pointerCount == 1) {
+                              val dy = dragStartY - e.y
+                              if (abs(dy) > dp(12)) draggingZoom = true
+                              if (draggingZoom) {
+                                  val factor = kotlin.math.exp((dy / preview.height.coerceAtLeast(1)) * kotlin.math.ln(20f))
+                                  zoomTarget = (dragStartZoom * factor).coerceIn(minZ, maxZ)
+                              }
+                          }
+                          MotionEvent.ACTION_UP -> if (!draggingZoom) tap.onTouchEvent(e)
+                          MotionEvent.ACTION_CANCEL -> draggingZoom = false
+                      }
+                      true
+                  }
 
                   fpsBtn.setOnClickListener {
                       if (recording != null || mode == 4) return@setOnClickListener
@@ -339,7 +365,18 @@ jobs:
                   flashBtn.setOnClickListener {
                       flashOn = !flashOn
                       flashBtn.setTextColor(if (flashOn) YELLOW else Color.WHITE)
-                      camera?.cameraControl?.enableTorch(flashOn && (mode == 1 || mode == 4))
+                      camera?.cameraControl?.enableTorch(flashOn)
+                  }
+                  qualityBtn.setOnClickListener {
+                      if (recording != null) return@setOnClickListener
+                      val i = qualityOrder.indexOf(selectedQuality)
+                      selectedQuality = qualityOrder[(i + 1) % qualityOrder.size]
+                      qualityBtn.text = when (selectedQuality) {
+                          Quality.UHD -> "4K"
+                          Quality.FHD -> "FHD"
+                          Quality.HD -> "HD"
+                          else -> "SD"
+                      }
                   }
                   flip.setOnClickListener {
                       if (recording != null) return@setOnClickListener
@@ -415,7 +452,8 @@ jobs:
                   ranges = info?.let {
                       Camera2CameraInfo.from(it).getCameraCharacteristic(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)?.toList()
                   } ?: emptyList()
-                  availFps = listOf(24, 30, 60, 120).filter { f -> ranges.any { it.upper == f } }.ifEmpty { listOf(30) }
+                  availFps = listOf(24, 25, 30, 48, 50, 60, 90, 120, 144, 240)
+                      .filter { f -> ranges.any { it.upper == f } }.ifEmpty { listOf(30) }
                   val fps = clampFps(if (mode == 4) 120 else userFps)
                   if (mode != 4) userFps = fps
                   fpsBtn.text = "$fps FPS"
@@ -439,7 +477,7 @@ jobs:
                   camera = try {
                       if (mode == 1 || mode == 4) {
                           val recorder = Recorder.Builder().setQualitySelector(
-                              QualitySelector.fromOrderedList(listOf(Quality.FHD, Quality.HD), FallbackStrategy.lowerQualityOrHigherThan(Quality.SD))
+                              QualitySelector.from(selectedQuality, FallbackStrategy.lowerQualityOrHigherThan(Quality.SD))
                           ).build()
                           val vb = VideoCapture.Builder(recorder)
                           if (range != null) {
@@ -464,21 +502,21 @@ jobs:
                   camera?.let { c ->
                       c.cameraInfo.zoomState.observe(this) { z ->
                           if (z.minZoomRatio != minZ || z.maxZoomRatio != maxZ) {
-                              minZ = z.minZoomRatio; maxZ = z.maxZoomRatio; buildZoomChips()
+                              minZ = z.minZoomRatio; maxZ = minOf(z.maxZoomRatio, 20f); zoomTarget = zoomTarget.coerceIn(minZ, maxZ); buildZoomChips()
                           }
                       }
                       minZ = c.cameraInfo.zoomState.value?.minZoomRatio ?: 1f
-                      maxZ = c.cameraInfo.zoomState.value?.maxZoomRatio ?: 8f
+                      maxZ = minOf(c.cameraInfo.zoomState.value?.maxZoomRatio ?: 8f, 20f)
                       buildZoomChips()
                       zoomTarget = 1f.coerceIn(minZ, maxZ); zoomCur = zoomTarget
                       c.cameraControl.setZoomRatio(zoomCur)
-                      c.cameraControl.enableTorch(flashOn && (mode == 1 || mode == 4))
+                      c.cameraControl.enableTorch(flashOn)
                   }
               }
 
               private fun buildZoomChips() {
                   zoomRow.removeAllViews()
-                  listOf(0.5f, 1f, 2f, 5f, 10f).filter { it >= minZ - 0.01f && it <= maxZ + 0.01f }.forEach { z ->
+                  listOf(0.5f, 1f, 2f, 5f, 10f, 20f).filter { it >= minZ - 0.01f && it <= maxZ + 0.01f }.forEach { z ->
                       zoomRow.addView(TextView(this).apply {
                           text = if (z < 1f) "0.5" else z.toInt().toString()
                           setTextColor(Color.WHITE); typeface = Typeface.DEFAULT_BOLD
