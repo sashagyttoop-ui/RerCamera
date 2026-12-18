@@ -358,9 +358,14 @@ jobs:
 
                   fpsBtn.setOnClickListener {
                       if (recording != null || mode == 4) return@setOnClickListener
-                      val i = availFps.indexOf(userFps)
-                      userFps = availFps[(i + 1) % availFps.size]
-                      bind()
+                      val menu = PopupMenu(this, fpsBtn)
+                      availFps.forEach { fps -> menu.menu.add("$fps FPS") }
+                      menu.setOnMenuItemClickListener { item ->
+                          val chosen = item.title.toString().substringBefore(" ").toIntOrNull()
+                          if (chosen != null) { userFps = chosen; bind() }
+                          true
+                      }
+                      menu.show()
                   }
                   flashBtn.setOnClickListener {
                       flashOn = !flashOn
@@ -369,14 +374,24 @@ jobs:
                   }
                   qualityBtn.setOnClickListener {
                       if (recording != null) return@setOnClickListener
-                      val i = qualityOrder.indexOf(selectedQuality)
-                      selectedQuality = qualityOrder[(i + 1) % qualityOrder.size]
-                      qualityBtn.text = when (selectedQuality) {
-                          Quality.UHD -> "4K"
-                          Quality.FHD -> "FHD"
-                          Quality.HD -> "HD"
-                          else -> "SD"
+                      val info = camera?.cameraInfo
+                      val supported = if (info != null) {
+                          try { QualitySelector.getSupportedQualities(info) } catch (_: Exception) { listOf(Quality.FHD, Quality.HD, Quality.SD) }
+                      } else listOf(Quality.FHD, Quality.HD, Quality.SD)
+                      val choices = qualityOrder.filter { it in supported }
+                      val menu = PopupMenu(this, qualityBtn)
+                      choices.forEach { q ->
+                          menu.menu.add(when (q) { Quality.UHD -> "4K"; Quality.FHD -> "FHD"; Quality.HD -> "HD"; else -> "SD" })
                       }
+                      menu.setOnMenuItemClickListener { item ->
+                          selectedQuality = when (item.title.toString()) {
+                              "4K" -> Quality.UHD; "FHD" -> Quality.FHD; "HD" -> Quality.HD; else -> Quality.SD
+                          }
+                          qualityBtn.text = item.title
+                          bind()
+                          true
+                      }
+                      menu.show()
                   }
                   flip.setOnClickListener {
                       if (recording != null) return@setOnClickListener
@@ -476,8 +491,13 @@ jobs:
 
                   camera = try {
                       if (mode == 1 || mode == 4) {
+                          val supportedQualities = try { QualitySelector.getSupportedQualities(info ?: return) } catch (_: Exception) { listOf(Quality.FHD, Quality.HD, Quality.SD) }
+                          val actualQuality = if (selectedQuality in supportedQualities) selectedQuality else
+                              qualityOrder.firstOrNull { it in supportedQualities } ?: Quality.SD
+                          selectedQuality = actualQuality
+                          qualityBtn.text = when (actualQuality) { Quality.UHD -> "4K"; Quality.FHD -> "FHD"; Quality.HD -> "HD"; else -> "SD" }
                           val recorder = Recorder.Builder().setQualitySelector(
-                              QualitySelector.from(selectedQuality, FallbackStrategy.lowerQualityOrHigherThan(Quality.SD))
+                              QualitySelector.from(actualQuality, FallbackStrategy.lowerQualityOrHigherThan(Quality.SD))
                           ).build()
                           val vb = VideoCapture.Builder(recorder)
                           if (range != null) {
@@ -523,7 +543,28 @@ jobs:
                           setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
                           gravity = Gravity.CENTER
                           setPadding(dp(13), dp(7), dp(13), dp(7))
-                          setOnClickListener { zoomTarget = z.coerceIn(minZ, maxZ) }
+                          var downX = 0f
+                          var startZoom = 1f
+                          setOnTouchListener { v, e ->
+                              when (e.actionMasked) {
+                                  MotionEvent.ACTION_DOWN -> { downX = e.rawX; startZoom = zoomTarget; true }
+                                  MotionEvent.ACTION_MOVE -> {
+                                      val dx = e.rawX - downX
+                                      if (abs(dx) > dp(5)) {
+                                          val span = (maxZ / minZ.coerceAtLeast(0.1f)).coerceAtLeast(1.01f)
+                                          zoomTarget = (startZoom * kotlin.math.exp(dx / dp(180).toFloat() * kotlin.math.ln(span))).coerceIn(minZ, maxZ)
+                                      }
+                                      true
+                                  }
+                                  MotionEvent.ACTION_UP -> {
+                                      if (abs(e.rawX - downX) <= dp(8)) zoomTarget = z.coerceIn(minZ, maxZ)
+                                      v.performClick()
+                                      true
+                                  }
+                                  MotionEvent.ACTION_CANCEL -> true
+                                  else -> true
+                              }
+                          }
                       })
                   }
               }
